@@ -8,13 +8,17 @@ import os
 import sys
 from typing import Optional
 
+from typing import Optional
+
 import numpy as np
 import cv2
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import tempfile
+import shutil
 
 from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
 from aiortc.contrib.media import MediaPlayer, MediaRecorder
@@ -169,6 +173,54 @@ def create_app(
             async def on_ice_state_change():
                 logger.info(f"ICE state: {pc.iceConnectionState}")
 
+            # 监听 Track (音频)
+            @pc.on("track")
+            def on_track(track):
+                logger.info(f"Received WebRTC track: {track.kind}")
+                if track.kind == "audio":
+                    logger.info("Starting audio processing task")
+                    async def process_audio_track():
+                        while True:
+                            try:
+                                frame = await track.recv()
+                                # 提取 PCM 数据
+                                audio_np = frame.to_ndarray()
+                                if audio_np.ndim > 1:
+                                    audio_np = audio_np[0]  # 取单声道
+                                
+                                # 检查采样率并重采样 (浏览器通常发 48kHz，WeNet 需要 16kHz)
+                                sr = getattr(frame, 'sample_rate', 48000)
+                                if sr != 16000:
+                                    import librosa
+                                    audio_np = librosa.resample(
+                                        audio_np.astype(np.float32),
+                                        orig_sr=sr,
+                                        target_sr=16000
+                                    )
+                                
+                                # 将 int16 加入会话缓冲区
+                                session.add_audio(audio_np.astype(np.int16))
+                                
+                                # 驱动 Pipeline 处理音频
+                                if hasattr(session_manager, 'get_pipeline'):
+                                    pipeline = session_manager.get_pipeline(session.session_id)
+                                    if pipeline:
+                                        chunk_size = 1600  # 100ms
+                                        while session.get_audio_available() >= chunk_size:
+                                            audio_batch = session.get_audio_batch(chunk_size)
+                                            if audio_batch is not None:
+                                                out_frame = pipeline.process_audio_chunk(
+                                                    audio_batch, render=True
+                                                )
+                                                if out_frame is not None:
+                                                    session.frame_buffer.put(out_frame)
+                                                    session.frames_rendered += 1
+                            except Exception as e:
+                                logger.error(f"WebRTC audio track ended or error: {e}")
+                                break
+                    import asyncio
+                    asyncio.create_task(process_audio_track())
+
             # 设置远程描述
             offer = RTCSessionDescription(sdp=request.sdp, type=request.type)
             await pc.setRemoteDescription(offer)
@@ -298,7 +350,7 @@ def create_app(
 
     @app.post("/api/session/{session_id}/reference")
     async def set_reference_frame(session_id: str, frame_data: dict):
-        """设置参考帧"""
+        """设置参考帧 (Base64)"""
         session = session_manager.get_session(session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -309,7 +361,6 @@ def create_app(
             image_bytes = base64.b64decode(frame_data["image"])
             nparr = np.frombuffer(image_bytes, np.uint8)
             frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
             session.reference_frame = frame
 
@@ -322,6 +373,62 @@ def create_app(
             return {"status": "ok"}
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/session/{session_id}/video")
+    async def upload_reference_video(session_id: str, file: UploadFile = File(...)):
+        """上传参考视频自动提取首帧"""
+        session = session_manager.get_session(session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
+        
+        # 验证文件类型
+        if not file.content_type.startswith("video/"):
+            raise HTTPException(status_code=400, detail="Only video files are supported")
+        
+        # 存入临时文件
+        temp_video = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+        try:
+            shutil.copyfileobj(file.file, temp_video)
+            temp_video.close()
+            
+            # 使用 cv2 提取连续帧以支持自然序列驱动
+            cap = cv2.VideoCapture(temp_video.name)
+            frames_list = []
+            max_frames = 250  # 约 10 秒钟 25fps 的视频（防止爆显存）
+            
+            while True:
+                ret, frame = cap.read()
+                if not ret or len(frames_list) >= max_frames:
+                    break
+                frames_list.append(frame)
+                
+            cap.release()
+            
+            if len(frames_list) == 0:
+                raise HTTPException(status_code=400, detail="Could not extract any frames from the video")
+            
+            # 保存到 session 中（默认以第一帧为后备参考帧）
+            session.reference_frame = frames_list[0]
+            session.source_frames = frames_list
+            
+            # 设置到 pipeline 中
+            if hasattr(session_manager, 'get_pipeline'):
+                pipeline = session_manager.get_pipeline(session_id)
+                if pipeline and hasattr(pipeline.dinet_renderer, 'set_source_video'):
+                    pipeline.dinet_renderer.set_source_video(frames_list)
+                    logger.info(f"Injected {len(frames_list)} driving frames into active rendering pipeline.")
+                elif pipeline:
+                    # fallback
+                    pipeline.set_reference_frame(frames_list[0])
+                    
+            logger.info(f"Successfully extracted {len(frames_list)} reference frames from video for session {session_id}")
+            return {"status": "ok", "message": f"Video processed: Extracted {len(frames_list)} frames"}
+        except Exception as e:
+            logger.error(f"Error processing video upload: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to process video: {str(e)}")
+        finally:
+            if os.path.exists(temp_video.name):
+                os.unlink(temp_video.name)
 
     @app.get("/api/sessions")
     async def list_sessions():

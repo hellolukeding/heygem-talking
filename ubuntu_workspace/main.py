@@ -53,32 +53,75 @@ def create_digital_human_server(
         props = torch.cuda.get_device_properties(0)
         logger.info(f"GPU: {props.name}, Memory: {props.total_memory / 1024**3:.1f} GB")
 
+    import os
+    from pathlib import Path
+
+    # 获取 core 目录的路径
+    base_dir = Path(__file__).parent
+    core_dir = base_dir / "core"
+    sys.path.insert(0, str(core_dir))
+
+    # 1. 加载真实的 WeNet 模型
+    from wenet.compute_ctc_att_bnf import load_ppg_model
+    wenet_config = str(core_dir / "wenet/examples/aishell/aidata/conf/train_conformer_multi_cn.yaml")
+    wenet_ckpt = str(core_dir / "wenet/examples/aishell/aidata/exp/conformer/wenetmodel.pt")
+    
+    logger.info("Loading WeNet model...")
+    ppg_model, _ = load_ppg_model(wenet_config, wenet_ckpt, device=device, fp16=(fp16 and device == "cuda"))
+    wenet_encoder = ppg_model.encoder
+
+    # 2. 加载真实的 DINet 模型
+    from landmark2face_wy.models.DINet import DINetV1
+    dinet_ckpt = str(core_dir / "landmark2face_wy/checkpoints/anylang/dinet_v1_20240131.pth")
+    
+    logger.info("Loading DINet model...")
+    dinet_model = DINetV1(3, 3, 256)
+    
+    if os.path.exists(dinet_ckpt):
+        checkpoint = torch.load(dinet_ckpt, map_location='cpu', weights_only=False)
+        state_dict = checkpoint.get('state_dict', checkpoint.get('model', checkpoint))
+        
+        # 移除 'module.' 前缀
+        new_state_dict = {}
+        for k, v in state_dict.items():
+            name = k.replace('module.', '') if k.startswith('module.') else k
+            new_state_dict[name] = v
+            
+        dinet_model.load_state_dict(new_state_dict, strict=False)
+        logger.info("DINet model weights loaded.")
+    else:
+        logger.warning(f"DINet checkpoint not found at {dinet_ckpt}. Using random weights!")
+        
+    dinet_model = dinet_model.to(device)
+    dinet_model.eval()
+    if fp16 and device == "cuda":
+        dinet_model = dinet_model.half()
+
     # 创建流式管道工厂
     def create_streaming_pipeline():
         from streaming import StreamingPipelineBuilder
 
-        # 加载真实模型 (如果有)
-        # 这里使用模拟模型作为示例
-        class MockWenetEncoder(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = torch.nn.Linear(80, 256)
-            def forward(self, x, lengths):
-                return self.linear(x), lengths
-
-        class MockDINet(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.conv = torch.nn.Conv2d(3, 3, 3, padding=1)
-            def forward(self, source, ref, audio):
-                return torch.sigmoid(self.conv(source))
-
-        return (StreamingPipelineBuilder()
-            .with_wenet(MockWenetEncoder())
-            .with_dinet(MockDINet())
+        logger.info("Building Streaming Pipeline...")
+        pipeline = (StreamingPipelineBuilder()
+            .with_wenet(wenet_encoder)
+            .with_dinet(dinet_model)
             .with_device(device)
             .with_fp16(fp16 and device == "cuda")
             .build())
+            
+        import cv2
+        ref_path = str(base_dir / "webrtc" / "reference_face.jpg")
+        if os.path.exists(ref_path):
+            img = cv2.imread(ref_path)
+            if img is not None:
+                pipeline.set_reference_frame(img)
+                logger.info("Loaded default reference_face.jpg")
+            else:
+                logger.warning("Failed to decode reference_face.jpg")
+        else:
+            logger.warning("No reference_face.jpg found in webrtc/")
+            
+        return pipeline
 
     # 创建 WebRTC 应用
     from webrtc import create_app

@@ -115,7 +115,7 @@
         );
 
         // 数字人视频组件
-        const AvatarVideo = ({ state, videoRef }) => {
+        const AvatarVideo = ({ state, videoRef, isVideoReady }) => {
             const stateConfig = {
                 [AvatarState.IDLE]: { ring: 'bg-gray-600', text: '等待中' },
                 [AvatarState.LISTENING]: { ring: 'bg-blue-500', text: '正在聆听...' },
@@ -141,12 +141,13 @@
                             autoPlay
                             playsInline
                             muted
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover relative z-10"
                             style={{ aspectRatio: '1/1' }}
                         />
 
                         {/* 占位图 */}
-                        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
+                        {!isVideoReady && (
+                            <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900 z-20">
                             <div className="text-center">
                                 <div className="w-32 h-32 mx-auto mb-4 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
                                     <svg className="w-16 h-16 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -156,9 +157,10 @@
                                 <p className="text-gray-400">等待连接...</p>
                             </div>
                         </div>
+                        )}
 
                         {/* 状态指示器 */}
-                        <div className="absolute bottom-4 left-4 right-4">
+                        <div className="absolute bottom-4 left-4 right-4 z-30">
                             <div className="bg-black/50 backdrop-blur-sm rounded-xl px-4 py-2 flex items-center justify-between">
                                 <span className="text-white text-sm">{config.text}</span>
                                 <AudioWaveform isActive={state === AvatarState.SPEAKING} />
@@ -170,54 +172,115 @@
         };
 
         // 控制面板组件
-        const ControlPanel = ({ isConnected, onStart, onStop, onToggleMic, micEnabled }) => (
-            <div className="bg-gray-800 rounded-2xl p-4">
-                <h3 className="text-white font-medium mb-3">控制面板</h3>
-                <div className="flex flex-wrap gap-3">
-                    {!isConnected ? (
-                        <button
-                            onClick={onStart}
-                            className="flex-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
-                        >
-                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                            </svg>
-                            开始对话
-                        </button>
-                    ) : (
-                        <>
+        const ControlPanel = ({ isConnected, onStart, onStop, onToggleMic, micEnabled, onUploadImage, onUploadVideo }) => {
+            const fileInputRef = useRef(null);
+            const videoInputRef = useRef(null);
+
+            const handleFileChange = (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    onUploadImage(file);
+                }
+                // 重置 input，允许重复上传同一张图片
+                if (fileInputRef.current) {
+                    fileInputRef.current.value = "";
+                }
+            };
+
+            const handleVideoChange = (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    onUploadVideo(file);
+                }
+                if (videoInputRef.current) {
+                    videoInputRef.current.value = "";
+                }
+            };
+
+            return (
+                <div className="bg-gray-800 rounded-2xl p-4">
+                    <h3 className="text-white font-medium mb-3">控制面板</h3>
+                    <div className="flex flex-wrap gap-3">
+                        {!isConnected ? (
                             <button
-                                onClick={onToggleMic}
-                                className={`flex-1 ${micEnabled ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-600 hover:bg-gray-700'} text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2`}
-                            >
-                                {micEnabled ? (
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-                                    </svg>
-                                ) : (
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
-                                    </svg>
-                                )}
-                                {micEnabled ? '麦克风开' : '麦克风关'}
-                            </button>
-                            <button
-                                onClick={onStop}
-                                className="flex-1 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
+                                onClick={onStart}
+                                className="flex-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
                             >
                                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
                                 </svg>
-                                结束对话
+                                开始对话
                             </button>
-                        </>
-                    )}
+                        ) : (
+                            <>
+                                <button
+                                    onClick={onToggleMic}
+                                    className={`flex-[0.5] ${micEnabled ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-600 hover:bg-gray-700'} text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2`}
+                                    title={micEnabled ? '麦克风开' : '麦克风关'}
+                                >
+                                    {micEnabled ? (
+                                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                                        </svg>
+                                    ) : (
+                                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                                        </svg>
+                                    )}
+                                </button>
+                                
+                                <input 
+                                    type="file" 
+                                    accept="image/*" 
+                                    className="hidden" 
+                                    ref={fileInputRef} 
+                                    onChange={handleFileChange} 
+                                />
+                                <button
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="flex-1 bg-purple-600 hover:bg-purple-700 text-white px-2 py-2 rounded-xl transition flex items-center justify-center gap-1 text-sm"
+                                >
+                                    <svg className="w-5 h-5 hidden sm:block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                    </svg>
+                                    上传形象
+                                </button>
+
+                                <input 
+                                    type="file" 
+                                    accept="video/mp4,video/webm" 
+                                    className="hidden" 
+                                    ref={videoInputRef} 
+                                    onChange={handleVideoChange} 
+                                />
+                                <button
+                                    onClick={() => videoInputRef.current?.click()}
+                                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white px-2 py-2 rounded-xl transition flex items-center justify-center gap-1 text-sm"
+                                >
+                                    <svg className="w-5 h-5 hidden sm:block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                    </svg>
+                                    上传视频
+                                </button>
+
+                                <button
+                                    onClick={onStop}
+                                    className="flex-[0.5] bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
+                                    title="结束对话"
+                                >
+                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
+                                    </svg>
+                                </button>
+                            </>
+                        )}
+                    </div>
                 </div>
-            </div>
-        );
+            );
+        };
 
         // 文字输入组件
         const TextInput = ({ onSend, disabled }) => {
@@ -260,6 +323,7 @@
             const [sessionId, setSessionId] = useState(null);
             const [micEnabled, setMicEnabled] = useState(true);
             const [stats, setStats] = useState({ fps: 0, latency: 0 });
+            const [isVideoReady, setIsVideoReady] = useState(false);
 
             const videoRef = useRef(null);
             const pcRef = useRef(null);
@@ -297,9 +361,7 @@
                         console.log('Received remote track:', event.track.kind);
                         if (videoRef.current && event.streams[0]) {
                             videoRef.current.srcObject = event.streams[0];
-                            // 隐藏占位图
-                            const placeholder = videoRef.current.parentElement.querySelector('.absolute');
-                            if (placeholder) placeholder.style.display = 'none';
+                            setIsVideoReady(true);
                         }
                     };
 
@@ -437,6 +499,7 @@
                 setConnectionState(ConnectionState.DISCONNECTED);
                 setAvatarState(AvatarState.IDLE);
                 setSessionId(null);
+                setIsVideoReady(false);
             };
 
             // 发送文字消息
@@ -468,6 +531,63 @@
                         track.enabled = !track.enabled;
                     });
                     setMicEnabled(!micEnabled);
+                }
+            };
+
+            // 上传数字人形象
+            const handleUploadImage = (file) => {
+                if (!sessionId) return;
+                
+                const reader = new FileReader();
+                reader.onload = async (e) => {
+                    // 读取的 result 格式为 "data:image/jpeg;base64,/9j/4AAQ..."
+                    const dataUrl = e.target.result;
+                    const base64Str = dataUrl.split(',')[1]; // 取 base64 部分
+
+                    try {
+                        const response = await fetch(`${API_BASE}/api/session/${sessionId}/reference`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ image: base64Str })
+                        });
+
+                        if (!response.ok) {
+                            throw new Error('Failed to update reference image');
+                        }
+                        addMessage('✅ 已成功更新数字人静态形象', false);
+                    } catch (error) {
+                        console.error('Upload image error:', error);
+                        addMessage('❌ 更新形象失败', false);
+                    }
+                };
+                reader.readAsDataURL(file);
+            };
+
+            // 上传数字人视频并生成形象
+            const handleUploadVideo = async (file) => {
+                if (!sessionId) {
+                    addMessage('⚠️ 请先点击“开始对话”，然后再上传源视频生成数字人', false);
+                    return;
+                }
+                
+                addMessage(`⏳ 正在上传并解析视频文件: ${file.name}...`, false);
+                
+                const formData = new FormData();
+                formData.append('file', file);
+                
+                try {
+                    const response = await fetch(`${API_BASE}/api/session/${sessionId}/video`, {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Failed to update reference video');
+                    }
+                    addMessage('✅ 视频解析成功，已自动提取清晰人脸作为全息形象源', false);
+                } catch (error) {
+                    console.error('Upload video error:', error);
+                    addMessage('❌ 视频解析失败，请确保视频中包含清晰人脸', false);
                 }
             };
 
@@ -504,7 +624,7 @@
                             {/* 左侧：数字人视频 */}
                             <div className="lg:col-span-2">
                                 <div className="bg-gray-800 rounded-3xl p-4">
-                                    <AvatarVideo state={avatarState} videoRef={videoRef} />
+                                    <AvatarVideo state={avatarState} videoRef={videoRef} isVideoReady={isVideoReady} />
                                 </div>
 
                                 {/* 文字输入 */}
@@ -525,6 +645,8 @@
                                     onStop={stopConnection}
                                     onToggleMic={toggleMic}
                                     micEnabled={micEnabled}
+                                    onUploadImage={handleUploadImage}
+                                    onUploadVideo={handleUploadVideo}
                                 />
 
                                 {/* 消息历史 */}
