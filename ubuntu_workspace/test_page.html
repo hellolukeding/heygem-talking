@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>数字人测试</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #1a1a1a;
+            color: #fff;
+        }
+        video {
+            width: 100%;
+            max-width: 512px;
+            background: #000;
+            border-radius: 8px;
+        }
+        .controls {
+            margin: 20px 0;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-start { background: #4CAF50; color: white; }
+        .btn-stop { background: #f44336; color: white; }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+            background: #333;
+        }
+        .info {
+            font-size: 12px;
+            color: #888;
+        }
+        #log {
+            background: #000;
+            padding: 10px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            height: 200px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+    <h1>数字人 WebRTC 测试</h1>
+
+    <div class="controls">
+        <button class="btn-start" onclick="start()">开始</button>
+        <button class="btn-stop" onclick="stop()">停止</button>
+    </div>
+
+    <div class="status" id="status">准备就绪</div>
+
+    <video id="video" autoplay playsinline muted></video>
+
+    <div class="info">
+        <p>Session: <span id="sessionId">-</span></p>
+        <p>状态: <span id="connectionStatus">未连接</span></p>
+    </div>
+
+    <h3>日志</h3>
+    <div id="log"></div>
+
+    <script>
+        let pc = null;
+        let sessionId = null;
+        let ws = null;
+
+        function log(msg) {
+            const logDiv = document.getElementById('log');
+            const time = new Date().toLocaleTimeString();
+            logDiv.innerHTML += `[${time}] ${msg}<br>`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+            console.log(msg);
+        }
+
+        async function start() {
+            try {
+                log('开始连接...');
+                updateStatus('连接中...');
+
+                // 创建 PeerConnection
+                pc = new RTCPeerConnection({
+                    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+                });
+
+                // 监听远程视频
+                pc.ontrack = (evt) => {
+                    log('收到视频轨道!');
+                    document.getElementById('video').srcObject = evt.streams[0];
+                    updateStatus('视频已连接');
+                };
+
+                // 监听连接状态
+                pc.onconnectionstatechange = () => {
+                    const state = pc.connectionState;
+                    log('连接状态: ' + state);
+                    document.getElementById('connectionStatus').textContent = state;
+                    if (state === 'connected') {
+                        updateStatus('已连接');
+                    } else if (state === 'failed' || state === 'disconnected') {
+                        updateStatus('连接失败');
+                    }
+                };
+
+                pc.oniceconnectionstatechange = () => {
+                    log('ICE 状态: ' + pc.iceConnectionState);
+                };
+
+                // 添加视频接收器
+                pc.addTransceiver('video', { direction: 'recvonly' });
+
+                // 创建 Offer
+                log('创建 Offer...');
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+
+                // 等待 ICE 收集
+                log('等待 ICE 收集...');
+                await new Promise((resolve) => {
+                    if (pc.iceGatheringState === 'complete') {
+                        resolve();
+                    } else {
+                        const check = () => {
+                            if (pc.iceGatheringState === 'complete') {
+                                pc.removeEventListener('icegatheringstatechange', check);
+                                resolve();
+                            }
+                        };
+                        pc.addEventListener('icegatheringstatechange', check);
+                        setTimeout(resolve, 3000);
+                    }
+                });
+
+                log('发送 Offer 到服务器...');
+                
+                // 发送 Offer
+                const response = await fetch('/api/webrtc/offer', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        sdp: pc.localDescription.sdp,
+                        type: pc.localDescription.type
+                    })
+                });
+
+                if (!response.ok) {
+                    const err = await response.text();
+                    throw new Error('服务器错误: ' + err);
+                }
+
+                const answer = await response.json();
+                sessionId = answer.session_id;
+                document.getElementById('sessionId').textContent = sessionId;
+                log('收到 Answer, session: ' + sessionId);
+
+                await pc.setRemoteDescription({
+                    type: answer.type,
+                    sdp: answer.sdp
+                });
+
+                log('WebRTC 连接建立成功!');
+                updateStatus('WebRTC 已连接');
+
+            } catch (err) {
+                log('错误: ' + err.message);
+                updateStatus('错误: ' + err.message);
+            }
+        }
+
+        function stop() {
+            if (pc) {
+                pc.close();
+                pc = null;
+            }
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+            if (sessionId) {
+                fetch('/api/session/' + sessionId, { method: 'DELETE' });
+            }
+            sessionId = null;
+            document.getElementById('sessionId').textContent = '-';
+            document.getElementById('connectionStatus').textContent = '未连接';
+            updateStatus('已停止');
+            log('连接已关闭');
+        }
+
+        function updateStatus(msg) {
+            document.getElementById('status').textContent = msg;
+        }
+    </script>
+</body>
+</html>

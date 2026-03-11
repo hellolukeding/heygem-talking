@@ -1,0 +1,109 @@
+# Large Media Files
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.wmv
+*.flv
+*.wav
+*.mp3
+*.flac
+*.ogg
+
+# Compressed Archives
+*.zip
+*.tar
+*.tar.gz
+*.gz
+*.rar
+*.7z
+*.pkg
+*.dmg
+*.iso
+
+# Model Weights and Checkpoints
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+*.pb
+*.h5
+*.keras
+*.tflite
+*.mlmodel
+models/
+checkpoints/
+weights/
+
+# Project Specific Model Directories
+ubuntu_workspace/weights/
+ubuntu_workspace/core/face_detect_utils/resources/*.onnx
+ubuntu_workspace/core/landmark2face_wy/checkpoints/
+ubuntu_workspace/core/audio-separator-models/
+ubuntu_workspace/core/wenet/examples/aishell/aidata/exp/conformer/*.pt
+legacy_windows/
+
+# Datasets and Large Data Files
+*.csv
+*.tsv
+*.jsonl
+datasets/
+data/
+*.db
+*.sqlite3
+
+# Logs and Outputs
+logs/
+output/
+outputs/
+*.log
+
+# Environment and Python
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+venv/
+ENV/
+env.bak/
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Node.js
+node_modules/
+.npm
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# OS generated
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDEs
+.idea/
+.vscode/
+*.swp

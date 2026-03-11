@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数字人交互系统 - Digital Human</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        @keyframes pulse-ring {
+            0% { transform: scale(0.8); opacity: 1; }
+            100% { transform: scale(1.3); opacity: 0; }
+        }
+        @keyframes speaking {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.02); }
+        }
+        @keyframes wave {
+            0%, 100% { height: 10px; }
+            50% { height: 30px; }
+        }
+        .pulse-ring {
+            animation: pulse-ring 1.5s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+        .speaking {
+            animation: speaking 0.3s ease-in-out infinite;
+        }
+        .wave-bar {
+            animation: wave 0.5s ease-in-out infinite;
+        }
+        .wave-bar:nth-child(2) { animation-delay: 0.1s; }
+        .wave-bar:nth-child(3) { animation-delay: 0.2s; }
+        .wave-bar:nth-child(4) { animation-delay: 0.3s; }
+        .wave-bar:nth-child(5) { animation-delay: 0.4s; }
+    </style>
+</head>
+<body class="bg-gray-900 min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // API 配置
+        const API_BASE = window.location.origin;
+        const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+
+        // 状态枚举
+        const ConnectionState = {
+            DISCONNECTED: 'disconnected',
+            CONNECTING: 'connecting',
+            CONNECTED: 'connected',
+            ERROR: 'error'
+        };
+
+        const AvatarState = {
+            IDLE: 'idle',
+            LISTENING: 'listening',
+            THINKING: 'thinking',
+            SPEAKING: 'speaking'
+        };
+
+        // 状态图标组件
+        const StatusIndicator = ({ state }) => {
+            const stateConfig = {
+                [ConnectionState.DISCONNECTED]: { color: 'bg-gray-500', text: '未连接' },
+                [ConnectionState.CONNECTING]: { color: 'bg-yellow-500', text: '连接中...' },
+                [ConnectionState.CONNECTED]: { color: 'bg-green-500', text: '已连接' },
+                [ConnectionState.ERROR]: { color: 'bg-red-500', text: '连接错误' }
+            };
+
+            const config = stateConfig[state] || stateConfig[ConnectionState.DISCONNECTED];
+
+            return (
+                <div className="flex items-center gap-2">
+                    <div className={`w-3 h-3 rounded-full ${config.color} ${state === ConnectionState.CONNECTING ? 'animate-pulse' : ''}`}></div>
+                    <span className="text-gray-300 text-sm">{config.text}</span>
+                </div>
+            );
+        };
+
+        // 音频波形组件
+        const AudioWaveform = ({ isActive }) => (
+            <div className="flex items-center justify-center gap-1 h-10">
+                {[...Array(5)].map((_, i) => (
+                    <div
+                        key={i}
+                        className={`w-1 bg-blue-400 rounded-full transition-all ${
+                            isActive ? 'wave-bar' : ''
+                        }`}
+                        style={{
+                            height: isActive ? undefined : '10px',
+                            animationDelay: `${i * 0.1}s`
+                        }}
+                    />
+                ))}
+            </div>
+        );
+
+        // 消息气泡组件
+        const MessageBubble = ({ message, isUser }) => (
+            <div className={`flex ${isUser ? 'justify-end' : 'justify-start'} mb-3`}>
+                <div className={`max-w-xs lg:max-w-md px-4 py-2 rounded-2xl ${
+                    isUser
+                        ? 'bg-blue-600 text-white rounded-br-none'
+                        : 'bg-gray-700 text-gray-100 rounded-bl-none'
+                }`}>
+                    <p className="text-sm">{message}</p>
+                    <span className="text-xs opacity-50 mt-1 block">
+                        {new Date().toLocaleTimeString()}
+                    </span>
+                </div>
+            </div>
+        );
+
+        // 数字人视频组件
+        const AvatarVideo = ({ state, videoRef }) => {
+            const stateConfig = {
+                [AvatarState.IDLE]: { ring: 'bg-gray-600', text: '等待中' },
+                [AvatarState.LISTENING]: { ring: 'bg-blue-500', text: '正在聆听...' },
+                [AvatarState.THINKING]: { ring: 'bg-yellow-500', text: '思考中...' },
+                [AvatarState.SPEAKING]: { ring: 'bg-green-500', text: '正在说话' }
+            };
+
+            const config = stateConfig[state] || stateConfig[AvatarState.IDLE];
+
+            return (
+                <div className="relative">
+                    {/* 脉冲环 */}
+                    {state !== AvatarState.IDLE && (
+                        <div className={`absolute inset-0 rounded-3xl ${config.ring} opacity-30 pulse-ring`}></div>
+                    )}
+
+                    {/* 视频容器 */}
+                    <div className={`relative rounded-3xl overflow-hidden bg-gray-800 ${
+                        state === AvatarState.SPEAKING ? 'speaking' : ''
+                    }`}>
+                        <video
+                            ref={videoRef}
+                            autoPlay
+                            playsInline
+                            muted
+                            className="w-full h-full object-cover"
+                            style={{ aspectRatio: '1/1' }}
+                        />
+
+                        {/* 占位图 */}
+                        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
+                            <div className="text-center">
+                                <div className="w-32 h-32 mx-auto mb-4 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+                                    <svg className="w-16 h-16 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                    </svg>
+                                </div>
+                                <p className="text-gray-400">等待连接...</p>
+                            </div>
+                        </div>
+
+                        {/* 状态指示器 */}
+                        <div className="absolute bottom-4 left-4 right-4">
+                            <div className="bg-black/50 backdrop-blur-sm rounded-xl px-4 py-2 flex items-center justify-between">
+                                <span className="text-white text-sm">{config.text}</span>
+                                <AudioWaveform isActive={state === AvatarState.SPEAKING} />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // 控制面板组件
+        const ControlPanel = ({ isConnected, onStart, onStop, onToggleMic, micEnabled }) => (
+            <div className="bg-gray-800 rounded-2xl p-4">
+                <h3 className="text-white font-medium mb-3">控制面板</h3>
+                <div className="flex flex-wrap gap-3">
+                    {!isConnected ? (
+                        <button
+                            onClick={onStart}
+                            className="flex-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
+                        >
+                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            开始对话
+                        </button>
+                    ) : (
+                        <>
+                            <button
+                                onClick={onToggleMic}
+                                className={`flex-1 ${micEnabled ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-600 hover:bg-gray-700'} text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2`}
+                            >
+                                {micEnabled ? (
+                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                                    </svg>
+                                ) : (
+                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                                    </svg>
+                                )}
+                                {micEnabled ? '麦克风开' : '麦克风关'}
+                            </button>
+                            <button
+                                onClick={onStop}
+                                className="flex-1 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl transition flex items-center justify-center gap-2"
+                            >
+                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
+                                </svg>
+                                结束对话
+                            </button>
+                        </>
+                    )}
+                </div>
+            </div>
+        );
+
+        // 文字输入组件
+        const TextInput = ({ onSend, disabled }) => {
+            const [text, setText] = useState('');
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if (text.trim() && !disabled) {
+                    onSend(text.trim());
+                    setText('');
+                }
+            };
+
+            return (
+                <form onSubmit={handleSubmit} className="flex gap-2">
+                    <input
+                        type="text"
+                        value={text}
+                        onChange={(e) => setText(e.target.value)}
+                        placeholder={disabled ? "请先连接..." : "输入文字进行对话..."}
+                        disabled={disabled}
+                        className="flex-1 bg-gray-700 text-white px-4 py-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+                    />
+                    <button
+                        type="submit"
+                        disabled={disabled || !text.trim()}
+                        className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white px-6 py-3 rounded-xl transition"
+                    >
+                        发送
+                    </button>
+                </form>
+            );
+        };
+
+        // 主应用组件
+        const App = () => {
+            const [connectionState, setConnectionState] = useState(ConnectionState.DISCONNECTED);
+            const [avatarState, setAvatarState] = useState(AvatarState.IDLE);
+            const [messages, setMessages] = useState([]);
+            const [sessionId, setSessionId] = useState(null);
+            const [micEnabled, setMicEnabled] = useState(true);
+            const [stats, setStats] = useState({ fps: 0, latency: 0 });
+
+            const videoRef = useRef(null);
+            const pcRef = useRef(null);
+            const wsRef = useRef(null);
+            const mediaStreamRef = useRef(null);
+            const messagesEndRef = useRef(null);
+
+            // 滚动到最新消息
+            const scrollToBottom = () => {
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            };
+
+            useEffect(() => {
+                scrollToBottom();
+            }, [messages]);
+
+            // 添加消息
+            const addMessage = useCallback((text, isUser = false) => {
+                setMessages(prev => [...prev, { text, isUser, id: Date.now() }]);
+            }, []);
+
+            // 启动 WebRTC 连接
+            const startConnection = async () => {
+                try {
+                    setConnectionState(ConnectionState.CONNECTING);
+
+                    // 创建 PeerConnection
+                    const pc = new RTCPeerConnection({
+                        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+                    });
+                    pcRef.current = pc;
+
+                    // 处理远程视频流
+                    pc.ontrack = (event) => {
+                        console.log('Received remote track:', event.track.kind);
+                        if (videoRef.current && event.streams[0]) {
+                            videoRef.current.srcObject = event.streams[0];
+                            // 隐藏占位图
+                            const placeholder = videoRef.current.parentElement.querySelector('.absolute');
+                            if (placeholder) placeholder.style.display = 'none';
+                        }
+                    };
+
+                    // 监控连接状态
+                    pc.onconnectionstatechange = () => {
+                        console.log('Connection state:', pc.connectionState);
+                        if (pc.connectionState === 'connected') {
+                            setConnectionState(ConnectionState.CONNECTED);
+                            setAvatarState(AvatarState.IDLE);
+                        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+                            setConnectionState(ConnectionState.ERROR);
+                        }
+                    };
+
+                    // 获取本地音频流
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia({
+                            audio: {
+                                echoCancellation: true,
+                                noiseSuppression: true,
+                                sampleRate: 16000
+                            }
+                        });
+                        mediaStreamRef.current = stream;
+                        stream.getAudioTracks().forEach(track => pc.addTrack(track, stream));
+                    } catch (err) {
+                        console.warn('Could not get audio:', err);
+                    }
+
+                    // 创建 Offer
+                    const offer = await pc.createOffer();
+                    await pc.setLocalDescription(offer);
+
+                    // 发送 Offer 到服务器
+                    const response = await fetch(`${API_BASE}/api/webrtc/offer`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            sdp: offer.sdp,
+                            type: offer.type
+                        })
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Failed to send offer');
+                    }
+
+                    const answer = await response.json();
+                    setSessionId(answer.session_id);
+
+                    await pc.setRemoteDescription({
+                        type: answer.type,
+                        sdp: answer.sdp
+                    });
+
+                    // 连接 WebSocket
+                    connectWebSocket(answer.session_id);
+
+                } catch (error) {
+                    console.error('Connection error:', error);
+                    setConnectionState(ConnectionState.ERROR);
+                }
+            };
+
+            // 连接 WebSocket
+            const connectWebSocket = (sid) => {
+                const wsUrl = `${WS_PROTOCOL}//${window.location.host}/ws/audio/${sid}`;
+                const ws = new WebSocket(wsUrl);
+                wsRef.current = ws;
+
+                ws.onopen = () => {
+                    console.log('WebSocket connected');
+                };
+
+                ws.onmessage = (event) => {
+                    try {
+                        const data = JSON.parse(event.data);
+                        console.log('WS message:', data);
+
+                        if (data.status === 'speaking') {
+                            setAvatarState(AvatarState.SPEAKING);
+                            if (data.text) {
+                                addMessage(data.text, false);
+                            }
+                        } else if (data.status === 'idle') {
+                            setAvatarState(AvatarState.IDLE);
+                        } else if (data.stats) {
+                            setStats(data.stats);
+                        }
+                    } catch (e) {
+                        // 非 JSON 消息，忽略
+                    }
+                };
+
+                ws.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                };
+
+                ws.onclose = () => {
+                    console.log('WebSocket closed');
+                };
+            };
+
+            // 停止连接
+            const stopConnection = async () => {
+                // 关闭 WebSocket
+                if (wsRef.current) {
+                    wsRef.current.close();
+                    wsRef.current = null;
+                }
+
+                // 关闭 PeerConnection
+                if (pcRef.current) {
+                    pcRef.current.close();
+                    pcRef.current = null;
+                }
+
+                // 停止本地媒体流
+                if (mediaStreamRef.current) {
+                    mediaStreamRef.current.getTracks().forEach(track => track.stop());
+                    mediaStreamRef.current = null;
+                }
+
+                // 通知服务器关闭会话
+                if (sessionId) {
+                    try {
+                        await fetch(`${API_BASE}/api/session/${sessionId}`, {
+                            method: 'DELETE'
+                        });
+                    } catch (e) {
+                        console.error('Failed to close session:', e);
+                    }
+                }
+
+                setConnectionState(ConnectionState.DISCONNECTED);
+                setAvatarState(AvatarState.IDLE);
+                setSessionId(null);
+            };
+
+            // 发送文字消息
+            const sendTextMessage = async (text) => {
+                addMessage(text, true);
+                setAvatarState(AvatarState.THINKING);
+
+                try {
+                    const response = await fetch(`${API_BASE}/api/session/${sessionId}/text`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text })
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Failed to send text');
+                    }
+                } catch (error) {
+                    console.error('Send text error:', error);
+                    setAvatarState(AvatarState.IDLE);
+                }
+            };
+
+            // 切换麦克风
+            const toggleMic = () => {
+                if (mediaStreamRef.current) {
+                    const tracks = mediaStreamRef.current.getAudioTracks();
+                    tracks.forEach(track => {
+                        track.enabled = !track.enabled;
+                    });
+                    setMicEnabled(!micEnabled);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white">
+                    {/* 顶部导航 */}
+                    <header className="border-b border-gray-700 bg-gray-900/50 backdrop-blur-sm sticky top-0 z-50">
+                        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+                                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h1 className="font-bold text-lg">数字人交互系统</h1>
+                                    <p className="text-xs text-gray-400">Digital Human Interaction</p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-4">
+                                <StatusIndicator state={connectionState} />
+                                {stats.fps > 0 && (
+                                    <div className="text-xs text-gray-400">
+                                        {stats.fps} FPS | {stats.latency}ms
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* 主内容 */}
+                    <main className="max-w-7xl mx-auto px-4 py-6">
+                        <div className="grid lg:grid-cols-3 gap-6">
+                            {/* 左侧：数字人视频 */}
+                            <div className="lg:col-span-2">
+                                <div className="bg-gray-800 rounded-3xl p-4">
+                                    <AvatarVideo state={avatarState} videoRef={videoRef} />
+                                </div>
+
+                                {/* 文字输入 */}
+                                <div className="mt-4">
+                                    <TextInput
+                                        onSend={sendTextMessage}
+                                        disabled={connectionState !== ConnectionState.CONNECTED}
+                                    />
+                                </div>
+                            </div>
+
+                            {/* 右侧：控制面板和消息 */}
+                            <div className="space-y-4">
+                                {/* 控制面板 */}
+                                <ControlPanel
+                                    isConnected={connectionState === ConnectionState.CONNECTED}
+                                    onStart={startConnection}
+                                    onStop={stopConnection}
+                                    onToggleMic={toggleMic}
+                                    micEnabled={micEnabled}
+                                />
+
+                                {/* 消息历史 */}
+                                <div className="bg-gray-800 rounded-2xl p-4 h-96 flex flex-col">
+                                    <h3 className="text-white font-medium mb-3">对话记录</h3>
+                                    <div className="flex-1 overflow-y-auto space-y-2">
+                                        {messages.length === 0 ? (
+                                            <div className="text-center text-gray-500 py-8">
+                                                <p>暂无对话记录</p>
+                                                <p className="text-sm mt-2">点击"开始对话"与数字人互动</p>
+                                            </div>
+                                        ) : (
+                                            messages.map(msg => (
+                                                <MessageBubble
+                                                    key={msg.id}
+                                                    message={msg.text}
+                                                    isUser={msg.isUser}
+                                                />
+                                            ))
+                                        )}
+                                        <div ref={messagesEndRef} />
+                                    </div>
+                                </div>
+
+                                {/* 使用说明 */}
+                                <div className="bg-gray-800/50 rounded-2xl p-4">
+                                    <h3 className="text-white font-medium mb-2">使用说明</h3>
+                                    <ul className="text-gray-400 text-sm space-y-1">
+                                        <li>1. 点击"开始对话"建立连接</li>
+                                        <li>2. 允许浏览器访问麦克风</li>
+                                        <li>3. 对着麦克风说话或输入文字</li>
+                                        <li>4. 数字人将实时响应您的输入</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+
+                    {/* 底部信息 */}
+                    <footer className="border-t border-gray-800 mt-8">
+                        <div className="max-w-7xl mx-auto px-4 py-4 text-center text-gray-500 text-sm">
+                            <p>Powered by DINet + WeNet + WebRTC</p>
+                            <p className="mt-1">RTX 5090 Optimized | FP16 Accelerated</p>
+                        </div>
+                    </footer>
+                </div>
+            );
+        };
+
+        // 渲染应用
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
